@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Definir destino do QR Code</title>
+<style>
+  :root {
+    --bg: #f5f6f8; --card: #ffffff; --text: #16181d; --muted: #6b7280;
+    --border: #d9dce3; --accent: #2563eb; --accent-text: #ffffff;
+    --ok: #15803d; --err: #b91c1c;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f1115; --card: #181b21; --text: #eceef2; --muted: #9aa1ad;
+      --border: #2c313a; --accent: #3b82f6; --ok: #4ade80; --err: #f87171;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; display: grid; place-items: center;
+    padding: 16px; background: var(--bg); color: var(--text);
+    font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  main {
+    width: 100%; max-width: 440px; background: var(--card);
+    border: 1px solid var(--border); border-radius: 14px; padding: 28px 24px;
+  }
+  h1 { font-size: 1.25rem; margin: 0 0 4px; }
+  p.sub { margin: 0 0 20px; color: var(--muted); font-size: .95rem; }
+  form { display: flex; flex-direction: column; gap: 12px; }
+  input {
+    width: 100%; padding: 14px; font-size: 16px; color: var(--text);
+    background: transparent; border: 1px solid var(--border); border-radius: 10px;
+  }
+  input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+  button {
+    padding: 14px; font-size: 16px; font-weight: 600; cursor: pointer;
+    color: var(--accent-text); background: var(--accent); border: 0; border-radius: 10px;
+  }
+  button:disabled { opacity: .6; cursor: default; }
+  #msg { margin-top: 16px; font-size: .95rem; min-height: 1.5em; word-break: break-word; }
+  #msg.ok { color: var(--ok); } #msg.err { color: var(--err); }
+  #msg a { color: inherit; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Definir destino do QR Code</h1>
+  <p class="sub" id="sub">Digite o endereço para onde este QR Code deve levar.</p>
+  <form id="form" autocomplete="off">
+    <input id="url" type="url" inputmode="url" placeholder="https://exemplo.com" required autofocus>
+    <button id="btn" type="submit">Salvar destino</button>
+  </form>
+  <div id="msg" role="status" aria-live="polite"></div>
+</main>
+
+<script src="config.js"></script>
+<script>
+  // ===== Configuração =====
+  // A chave vem de config.js (não versionado). Copie config.example.js para config.js e preencha.
+  // ATENÇÃO: esta chave fica visível para qualquer pessoa que abrir o código da página publicada.
+  const CONFIG = window.APP_CONFIG || {};
+  const SHORTIO_API_KEY = CONFIG.SHORTIO_API_KEY || "";
+  const DEFAULT_DOMAIN  = CONFIG.DEFAULT_DOMAIN || "tracklink.s.gy"; // usado quando a URL não traz ?domain=
+  // =========================
+
+  const API = "https://api.short.io";
+  const params = new URLSearchParams(location.search);
+  const slug   = (params.get("slug") || params.get("s") || "").trim();
+  const domain = (params.get("domain") || params.get("d") || DEFAULT_DOMAIN).trim();
+  const pageUrl = location.origin + location.pathname;
+
+  const $ = id => document.getElementById(id);
+  const form = $("form"), input = $("url"), btn = $("btn"), msg = $("msg");
+
+  function show(text, kind) { msg.className = kind || ""; msg.textContent = text; }
+
+  function normalizeUrl(raw) {
+    let v = raw.trim();
+    if (!/^https?:\/\//i.test(v)) v = "https://" + v;
+    const u = new URL(v); // lança erro se inválida
+    if (!u.hostname.includes(".")) throw new Error("URL inválida");
+    return u.href;
+  }
+
+  async function api(path, options = {}) {
+    const res = await fetch(API + path, {
+      ...options,
+      headers: {
+        "Authorization": SHORTIO_API_KEY,
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+        ...(options.headers || {})
+      }
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.message || body.error || ("HTTP " + res.status));
+    return body;
+  }
+
+  if (!slug) {
+    $("sub").textContent = "Link incompleto: o QR Code não informou qual código atualizar.";
+    input.disabled = btn.disabled = true;
+  }
+
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    let target;
+    try { target = normalizeUrl(input.value); }
+    catch { show("Digite uma URL válida, por exemplo https://exemplo.com", "err"); return; }
+
+    btn.disabled = true; show("Salvando…");
+    try {
+      // 1) Busca o link pelo domínio + slug
+      const link = await api(`/links/expand?domain=${encodeURIComponent(domain)}&path=${encodeURIComponent(slug)}`);
+
+      // 2) Só permite alterar se o link ainda aponta para esta página (primeira leitura)
+      if (!String(link.originalURL || "").startsWith(pageUrl)) {
+        show("Este QR Code já tem um destino definido.", "err");
+        input.disabled = true;
+        return;
+      }
+
+      // 3) Atualiza o destino
+      await api(`/links/${encodeURIComponent(link.idString || link.id)}`, {
+        method: "POST",
+        body: JSON.stringify({ originalURL: target, redirectType: 302 })
+      });
+
+      show("Pronto! A partir de agora este QR Code leva para " + target, "ok");
+      input.disabled = true;
+    } catch (err) {
+      show("Não foi possível salvar: " + err.message, "err");
+      btn.disabled = false;
+    }
+  });
+</script>
+</body>
+</html>
